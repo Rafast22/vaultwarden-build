@@ -1,0 +1,54 @@
+name: build-vaultwarden
+# Salve como .github/workflows/build.yml num repositório PÚBLICO seu
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descobrir versões
+        id: v
+        run: |
+          VW=$(gh api repos/dani-garcia/vaultwarden/releases/latest --jq .tag_name)
+          WV=$(gh api repos/dani-garcia/bw_web_builds/releases/latest --jq .tag_name)
+          TAG="vw-$VW-web-$WV"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+          echo "vw=$VW" >> "$GITHUB_OUTPUT"
+          echo "wv=$WV" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar (musl estático, aarch64)
+        if: steps.v.outputs.skip != '1'
+        run: |
+          pip install ziglang cargo-zigbuild
+          git clone --depth 1 --branch "${{ steps.v.outputs.vw }}" https://github.com/dani-garcia/vaultwarden src
+          cd src
+          rustup target add aarch64-unknown-linux-musl
+          cargo zigbuild --release --target aarch64-unknown-linux-musl --features sqlite,vendored_openssl
+
+      - name: Empacotar com web-vault
+        if: steps.v.outputs.skip != '1'
+        run: |
+          mkdir out
+          cp src/target/aarch64-unknown-linux-musl/release/vaultwarden out/
+          gh release download "${{ steps.v.outputs.wv }}" -R dani-garcia/bw_web_builds -p 'bw_web_*.tar.gz'
+          tar xzf bw_web_*.tar.gz -C out
+          tar czf vaultwarden-aarch64.tar.gz -C out .
+
+      - name: Publicar release
+        if: steps.v.outputs.skip != '1'
+        run: |
+          gh release create "${{ steps.v.outputs.tag }}" vaultwarden-aarch64.tar.gz \
+            --title "${{ steps.v.outputs.tag }}" \
+            --notes "Vaultwarden ${{ steps.v.outputs.vw }} + Web Vault ${{ steps.v.outputs.wv }}"
